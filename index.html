@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>復健科專用同步計時器</title>
+    <style>
+        :root {
+            --color-1: #007bff; /* 藍色 */
+            --color-2: #28a745; /* 綠色 */
+            --color-3: #fd7e14; /* 橘色 */
+        }
+        body { font-family: "Microsoft JhengHei", sans-serif; background-color: #f4f7f9; display: flex; flex-direction: column; align-items: center; padding: 20px; }
+        h1 { color: #333; margin-bottom: 30px; }
+        .timer-container { display: flex; flex-wrap: wrap; justify-content: center; gap: 20px; width: 100%; max-width: 1300px; }
+        
+        .timer-card { background: white; padding: 20px; border-radius: 20px; box-shadow: 0 10px 20px rgba(0,0,0,0.1); width: 240px; text-align: center; transition: all 0.3s; position: relative; border: 2px solid #eee; }
+        .timer-card.active { border-color: #007bff; background-color: #f0f7ff; }
+        .timer-card.alarm { background-color: #ff5252; animation: shake 0.5s infinite; border-color: red; }
+        .timer-card.alarm * { color: white !important; }
+
+        h3 { margin-top: 0; color: #666; font-size: 1.2rem; }
+
+        .option-group { display: flex; flex-direction: column; gap: 8px; margin-bottom: 15px; }
+        .opt-btn { border: 2px solid #ddd; padding: 10px; border-radius: 10px; cursor: pointer; background: white; font-weight: bold; transition: 0.2s; font-size: 0.95rem; }
+        
+        .opt-btn.type-1.selected { background-color: var(--color-1); color: white; border-color: var(--color-1); }
+        .opt-btn.type-2.selected { background-color: var(--color-2); color: white; border-color: var(--color-2); }
+        .opt-btn.type-3.selected { background-color: var(--color-3); color: white; border-color: var(--color-3); }
+
+        .time-display { font-size: 3rem; font-weight: bold; margin: 15px 0; font-family: 'Courier New', Courier, monospace; color: #222; }
+
+        .controls button { width: 100%; padding: 12px; border-radius: 10px; border: none; font-size: 1.1rem; font-weight: bold; cursor: pointer; margin-bottom: 8px; }
+        .start-btn { background-color: #444; color: white; }
+        .start-btn:disabled { background-color: #ccc; cursor: not-allowed; }
+        .reset-btn { background-color: #eee; color: #666; font-size: 0.9rem; }
+
+        @keyframes shake {
+            0% { transform: translate(1px, 1px); }
+            50% { transform: translate(-2px, -2px); }
+            100% { transform: translate(1px, 1px); }
+        }
+    </style>
+</head>
+<body>
+
+    <h1>復健治療計時台 (同步版)</h1>
+    <div class="timer-container" id="timers-wrapper"></div>
+
+    <script type="module">
+        // 載入 Firebase 必要的程式庫
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
+        import { getDatabase, ref, set, onValue, update } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
+
+        // 你的 Firebase 配置 (已填入)
+        const firebaseConfig = {
+            apiKey: "AIzaSyBN9gaydW7LEdLwef9wqMxrT8LSMNLkzCU",
+            authDomain: "mytimer2010.firebaseapp.com",
+            databaseURL: "https://mytimer2010-default-rtdb.firebaseio.com",
+            projectId: "mytimer2010",
+            storageBucket: "mytimer2010.firebasestorage.app",
+            messagingSenderId: "82378878715",
+            appId: "1:82378878715:web:bc5a2c4d2735f38b294a5e",
+            measurementId: "G-ZXQRWVLMM7"
+        };
+
+        // 初始化 Firebase
+        const app = initializeApp(firebaseConfig);
+        const db = getDatabase(app);
+
+        const TOTAL_SECONDS = 20 * 60;
+        let localTimers = {}; // 用於追蹤各床位本地計時
+
+        // 建立計時器 UI 結構
+        function createTimer(id) {
+            const wrapper = document.getElementById('timers-wrapper');
+            const card = document.createElement('div');
+            card.className = 'timer-card';
+            card.id = `card-${id}`;
+            card.innerHTML = `
+                <h3>床位 ${id}</h3>
+                <div class="option-group" id="group-${id}">
+                    <div class="opt-btn type-1" data-type="1">1. 針灸後推拿</div>
+                    <div class="opt-btn type-2" data-type="2">2. 超音波後針灸</div>
+                    <div class="opt-btn type-3" data-type="3">3. 針灸後貼藥*2</div>
+                </div>
+                <div class="time-display" id="display-${id}">20:00</div>
+                <div class="controls">
+                    <button id="btn-${id}" class="start-btn">確認並開始</button>
+                    <button id="reset-${id}" class="reset-btn">重設</button>
+                </div>
+            `;
+            wrapper.appendChild(card);
+
+            // 綁定「選擇項目」事件 -> 寫入雲端
+            card.querySelectorAll('.opt-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    if (card.classList.contains('active')) return;
+                    update(ref(db, `timers/${id}`), { selectedType: btn.dataset.type });
+                });
+            });
+
+            // 綁定「開始」按鈕 -> 計算結束時間寫入雲端
+            card.querySelector('.start-btn').onclick = () => {
+                const selected = card.querySelector('.selected');
+                if (!selected) return alert("請先點選治療項目！");
+                
+                const endTime = Date.now() + (TOTAL_SECONDS * 1000);
+                update(ref(db, `timers/${id}`), {
+                    status: 'running',
+                    endTime: endTime,
+                    selectedType: selected.dataset.type
+                });
+            };
+
+            // 綁定「重設」按鈕 -> 清除該床位雲端資料
+            card.querySelector('.reset-btn').onclick = () => {
+                set(ref(db, `timers/${id}`), {
+                    status: 'idle',
+                    selectedType: null,
+                    endTime: 0
+                });
+            };
+        }
+
+        // 產生 5 個床位
+        for (let i = 1; i <= 5; i++) { createTimer(i); }
+
+        // --- 核心同步邏輯：監聽雲端資料 ---
+        onValue(ref(db, 'timers'), (snapshot) => {
+            const data = snapshot.val() || {};
+            for (let i = 1; i <= 5; i++) {
+                syncUI(i, data[i]);
+            }
+        });
+
+        function syncUI(id, serverData) {
+            const card = document.getElementById(`card-${id}`);
+            const display = document.getElementById(`display-${id}`);
+            const btn = document.getElementById(`btn-${id}`);
+            const buttons = card.querySelectorAll('.opt-btn');
+
+            // 同步選擇狀態
+            buttons.forEach(b => {
+                b.classList.toggle('selected', serverData && b.dataset.type == serverData.selectedType);
+            });
+
+            // 同步計時狀態
+            if (serverData && serverData.status === 'running') {
+                card.classList.add('active');
+                btn.disabled = true;
+
+                if (localTimers[id]) clearInterval(localTimers[id]);
+                localTimers[id] = setInterval(() => {
+                    const now = Date.now();
+                    const timeLeft = Math.max(0, Math.floor((serverData.endTime - now) / 1000));
+                    
+                    const m = Math.floor(timeLeft / 60);
+                    const s = timeLeft % 60;
+                    display.innerText = `${m.toString().padStart(2,'0')}:${s.toString().padStart(2,'0')}`;
+
+                    if (timeLeft <= 0) {
+                        clearInterval(localTimers[id]);
+                        card.classList.add('alarm');
+                        if (timeLeft === 0) triggerAlarmSound();
+                    }
+                }, 1000);
+            } else {
+                // 停止與重置
+                if (localTimers[id]) clearInterval(localTimers[id]);
+                card.classList.remove('active', 'alarm');
+                btn.disabled = false;
+                display.innerText = "20:00";
+            }
+        }
+
+        function triggerAlarmSound() {
+            const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            const playTone = (freq, start) => {
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                osc.connect(gain); gain.connect(audioCtx.destination);
+                osc.type = 'sine'; osc.frequency.value = freq;
+                gain.gain.setValueAtTime(0.5, start);
+                gain.gain.exponentialRampToValueAtTime(0.01, start + 0.4);
+                osc.start(start); osc.stop(start + 0.5);
+            };
+            [880, 880, 880].forEach((f, i) => playTone(f, audioCtx.currentTime + i * 0.6));
+        }
+    </script>
+</body>
+</html>
